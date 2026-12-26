@@ -33,23 +33,24 @@ internal fun Activity.shareDocuments(uris: List<Uri>, mimeType: String = "") {
     if (uris.isEmpty()) return
 
     try {
+        val shareableUris = uris.map(::shareableUri)
         val contentType = mimeType.ifBlank { getMimeTypeFromUri(uris.first()) }
             .ifBlank { "application/octet-stream" }
         val clips = ClipData.newUri(
             contentResolver,
             getString(org.fossify.commons.R.string.share),
-            uris.first(),
+            shareableUris.first(),
         ).apply {
-            uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+            shareableUris.drop(1).forEach { addItem(ClipData.Item(it)) }
         }
-        val intent = Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
+        val intent = Intent(if (shareableUris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
             type = contentType
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             clipData = clips
-            if (uris.size == 1) {
-                putExtra(Intent.EXTRA_STREAM, uris.first())
+            if (shareableUris.size == 1) {
+                putExtra(Intent.EXTRA_STREAM, shareableUris.first())
             } else {
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(shareableUris))
             }
         }
         startActivity(Intent.createChooser(intent, getString(org.fossify.commons.R.string.share_via)))

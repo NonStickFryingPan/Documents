@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.map
 import org.fossify.documents.extensions.config
 import org.fossify.documents.models.DocumentEntry
 import org.fossify.documents.models.DocumentFolder
+import org.fossify.documents.models.DocumentKind
+import java.io.File
 
 @Suppress("TooManyFunctions")
 class DocumentsRepository(
@@ -19,7 +21,8 @@ class DocumentsRepository(
     private val appContext = context.applicationContext
     private val store = DocumentsStore(appContext.config)
     private val scanner = DocumentProviderScanner(appContext)
-    private val permissions = DocumentUriPermissions(appContext)
+    private val localCopies = RecentDocumentCopies(appContext)
+    private val permissions = DocumentUriPermissions(appContext, localCopies)
 
     val documentsFlow: Flow<List<DocumentEntry>> = store.documentsFlow
 
@@ -29,21 +32,47 @@ class DocumentsRepository(
 
     val showFileLocationsFlow: Flow<Boolean> = store.showFileLocationsFlow
 
-    fun getDocument(uri: Uri): DocumentEntry? = store.getDocument(uri)
+    fun getDocument(uri: Uri): DocumentEntry? = store.getDocument(resolveStoredUri(uri))
 
     fun rememberDocument(uri: Uri, grantFlags: Int = 0): DocumentEntry? {
-        if (!permissions.persist(uri, grantFlags)) {
+        if (localCopies.isManagedCopy(uri)) {
+            return touchManagedCopy(uri)
+        }
+
+        if (permissions.persist(uri, grantFlags)) {
+            return storeScannedDocument(uri)
+        }
+
+        val previous = localCopies.existingCopyUri(uri)?.let(store::getDocument)
+        val metadata = scanner.readDocument(uri, previous)
+        if (metadata.kind == DocumentKind.OTHER) {
             return null
         }
 
+        val copyUri = localCopies.saveCopy(
+            sourceUri = uri,
+            displayName = metadata.name,
+            mimeType = metadata.mimeType,
+        ) ?: return null
+
+        val copySize = metadata.size ?: File(copyUri.path.orEmpty()).length()
+        return storeDocument(
+            metadata = metadata.copy(
+                uri = copyUri.toString(),
+                size = copySize,
+            ),
+            previousUri = previous?.uri,
+        )
+    }
+
+    private fun storeScannedDocument(uri: Uri): DocumentEntry? {
         var remembered: DocumentEntry? = null
         store.updateDocuments { existing ->
             val previous = existing.firstOrNull { it.uri == uri.toString() }
-            val metadata = scanner.readDocument(uri, previous)
-            val updated = metadata.copy(
+            val updated = scanner.readDocument(uri, previous).copy(
                 lastOpened = System.currentTimeMillis(),
-                lastPage = previous?.lastPage ?: metadata.lastPage,
-                isFavorite = previous?.isFavorite ?: metadata.isFavorite,
+                lastPage = previous?.lastPage ?: 0,
+                isFavorite = previous?.isFavorite ?: false,
             )
             remembered = updated
             listOf(updated) + existing.filterNot { it.uri == updated.uri }
@@ -51,7 +80,59 @@ class DocumentsRepository(
         return remembered
     }
 
+    private fun touchManagedCopy(uri: Uri): DocumentEntry? {
+        if (!permissions.hasPersistentReadAccess(uri)) {
+            return null
+        }
+        var remembered: DocumentEntry? = null
+        store.updateDocuments { existing ->
+            val previous = existing.firstOrNull { it.uri == uri.toString() } ?: return@updateDocuments existing
+            val updated = previous.copy(lastOpened = System.currentTimeMillis())
+            remembered = updated
+            listOf(updated) + existing.filterNot { it.uri == updated.uri }
+        }
+        return remembered
+    }
+
+    private fun storeDocument(metadata: DocumentEntry, previousUri: String?): DocumentEntry? {
+        var remembered: DocumentEntry? = null
+        store.updateDocuments { existing ->
+            val previous = existing.firstOrNull {
+                it.uri == metadata.uri || (previousUri != null && it.uri == previousUri)
+            }
+            val updated = metadata.copy(
+                lastOpened = System.currentTimeMillis(),
+                lastPage = previous?.lastPage ?: metadata.lastPage,
+                isFavorite = previous?.isFavorite ?: metadata.isFavorite,
+            )
+            remembered = updated
+            listOf(updated) + existing.filterNot {
+                it.uri == updated.uri || (previous != null && it.uri == previous.uri)
+            }
+        }
+        return remembered
+    }
+
+    private fun resolveStoredUri(uri: Uri): Uri {
+        return if (localCopies.isManagedCopy(uri)) {
+            uri
+        } else {
+            store.getDocument(uri)?.let { uri } ?: localCopies.existingCopyUri(uri) ?: uri
+        }
+    }
+
+    private fun releaseDocument(uri: Uri) {
+        if (localCopies.isManagedCopy(uri)) {
+            localCopies.deleteCopy(uri)
+        } else {
+            permissions.release(uri)
+        }
+    }
+
     fun refreshDocumentMetadata(uri: Uri): DocumentEntry? {
+        if (localCopies.isManagedCopy(uri)) {
+            return store.getDocument(uri)
+        }
         var refreshed: DocumentEntry? = null
         store.updateDocuments { existing ->
             val previous = existing.firstOrNull { it.uri == uri.toString() } ?: return@updateDocuments existing
@@ -72,15 +153,17 @@ class DocumentsRepository(
 
     fun cleanUpStoredItems() {
         var removedDocuments = emptyList<DocumentEntry>()
+        var retainedUris = emptySet<String>()
         store.updateDocuments { documents ->
             val retained = documents
                 .filter { permissions.hasPersistentReadAccess(it.uri.toUri()) }
                 .filter { it.lastOpened > 0L || it.isFavorite }
-            val retainedUris = retained.mapTo(hashSetOf(), DocumentEntry::uri)
+            retainedUris = retained.mapTo(hashSetOf(), DocumentEntry::uri)
             removedDocuments = documents.filterNot { it.uri in retainedUris }
             retained
         }
-        removedDocuments.forEach { permissions.release(it.uri.toUri()) }
+        removedDocuments.forEach { releaseDocument(it.uri.toUri()) }
+        localCopies.pruneOrphans(retainedUris)
         store.updateFolders { folders ->
             folders.filter { permissions.hasPersistentReadAccess(it.uri.toUri()) }
         }
@@ -91,9 +174,10 @@ class DocumentsRepository(
             return
         }
 
+        val targetUri = resolveStoredUri(uri).toString()
         store.updateDocuments { documents ->
             documents.map { entry ->
-                if (entry.uri == uri.toString()) entry.copy(lastPage = page.coerceAtLeast(0)) else entry
+                if (entry.uri == targetUri) entry.copy(lastPage = page.coerceAtLeast(0)) else entry
             }
         }
     }
@@ -108,7 +192,7 @@ class DocumentsRepository(
             return
         }
 
-        removedUris.forEach { permissions.release(it.toUri()) }
+        removedUris.forEach { releaseDocument(it.toUri()) }
         store.updateDocuments { documents ->
             documents.filterNot { it.uri in removedUris }
         }
@@ -125,7 +209,7 @@ class DocumentsRepository(
                 removed = result.removed
             }.retained
         }
-        removed.forEach { permissions.release(it.uri.toUri()) }
+        removed.forEach { releaseDocument(it.uri.toUri()) }
     }
 
     fun clearRecentDocuments() {
@@ -135,7 +219,7 @@ class DocumentsRepository(
                 removed = result.removed
             }.retained
         }
-        removed.forEach { permissions.release(it.uri.toUri()) }
+        removed.forEach { releaseDocument(it.uri.toUri()) }
     }
 
     fun rememberFolder(uri: Uri, grantFlags: Int = 0): DocumentFolder? {
@@ -159,7 +243,7 @@ class DocumentsRepository(
             return
         }
 
-        removedUris.forEach { permissions.release(it.toUri()) }
+        removedUris.forEach { releaseDocument(it.toUri()) }
         store.updateFolders { folders ->
             folders.filterNot { it.uri in removedUris }
         }

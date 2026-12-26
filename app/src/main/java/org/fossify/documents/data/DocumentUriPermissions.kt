@@ -10,6 +10,7 @@ import java.io.File
 
 internal class DocumentUriPermissions(
     context: Context,
+    private val localCopies: RecentDocumentCopies = RecentDocumentCopies(context),
 ) {
     private val appContext = context.applicationContext
 
@@ -62,6 +63,9 @@ internal class DocumentUriPermissions(
     }
 
     fun isWritable(uri: Uri): Boolean {
+        if (localCopies.isManagedCopy(uri)) {
+            return false
+        }
         if (uri.scheme == "file") {
             return File(uri.path.orEmpty()).canWrite()
         }

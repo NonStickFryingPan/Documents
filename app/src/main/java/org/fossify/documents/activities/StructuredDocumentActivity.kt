@@ -23,6 +23,7 @@ import org.fossify.commons.extensions.toast
 import org.fossify.documents.data.DocumentsRepository
 import org.fossify.documents.data.isAllowedExternalDocumentLink
 import org.fossify.documents.extensions.shareDocuments
+import org.fossify.documents.extensions.shareableUri
 import org.fossify.documents.models.DocumentKind
 import org.fossify.documents.ui.screens.StructuredDocumentScreen
 import org.fossify.documents.ui.theme.DocumentsAppThemeSurface
@@ -89,7 +90,7 @@ class StructuredDocumentActivity : BaseComposeActivity() {
 
     private fun openWith(uri: Uri) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, getMimeTypeFromUri(uri).ifBlank { "*/*" })
+            setDataAndType(shareableUri(uri), getMimeTypeFromUri(uri).ifBlank { "*/*" })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         launchExternalIntent(

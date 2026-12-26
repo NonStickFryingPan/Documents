@@ -27,6 +27,7 @@ import org.fossify.commons.models.FAQItem
 import org.fossify.documents.BuildConfig
 import org.fossify.documents.R
 import org.fossify.documents.extensions.shareDocuments
+import org.fossify.documents.extensions.shareableUri
 import org.fossify.documents.extensions.startAboutActivity
 import org.fossify.documents.models.DocumentEntry
 import org.fossify.documents.models.DocumentKind
@@ -218,7 +219,7 @@ class MainActivity : BaseComposeActivity() {
                 return@validateDocuments
             }
 
-            val uri = document.uri.toUri()
+            val uri = shareableUri(document.uri.toUri())
             val mimeType = document.mimeType.ifBlank { "*/*" }
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mimeType)

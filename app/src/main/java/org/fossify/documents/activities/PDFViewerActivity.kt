@@ -28,6 +28,7 @@ import org.fossify.documents.R
 import org.fossify.documents.data.DocumentsRepository
 import org.fossify.documents.extensions.config
 import org.fossify.documents.extensions.shareDocuments
+import org.fossify.documents.extensions.shareableUri
 import org.fossify.documents.helpers.PdfDocumentAdapter
 import org.fossify.documents.ui.screens.PdfDocumentScreen
 import org.fossify.documents.ui.theme.DocumentsAppThemeSurface
@@ -112,7 +113,9 @@ class PDFViewerActivity : BaseComposeActivity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/pdf"
             putExtra(Intent.EXTRA_TITLE, title)
-            putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri)
+            if (uri.scheme == "content") {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri)
+            }
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
@@ -138,7 +141,7 @@ class PDFViewerActivity : BaseComposeActivity() {
 
     private fun openWith(uri: Uri) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/pdf")
+            setDataAndType(shareableUri(uri), "application/pdf")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
